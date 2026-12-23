@@ -1,0 +1,125 @@
+name: apps build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - ".github/workflows/apps.build.yml"
+  workflow_dispatch:
+
+# 잡마다 필요한 권한만 준다
+permissions: {}
+
+# 먼저 시작한 빌드를 취소하지 않는다. 한쪽 레지스트리에만 올라간 채 끊기는 일을 줄인다
+concurrency:
+  group: apps-build
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  AWS_REGION: ap-northeast-2
+  # ECR 저장소 이름은 {이 값}-{backend|frontend} (ticket-infra 의 aws/30-compute/main-ecr.tf)
+  ECR_REPOSITORY_PREFIX: overtheuniverse-ticketservice-ecr
+  # ACR 저장소 이름은 ticketing-{backend|frontend} (ticket-infra 의 azure/shared/locals.tf)
+  ACR_NAME: overtheuniverseticketservice
+  ACR_LOGIN_SERVER: overtheuniverseticketservice.azurecr.io
+
+jobs:
+  build:
+    # 두 클라우드 모두 이 저장소의 main만 로그인을 허용한다. 다른 브랜치의 수동 실행은 미리 막는다
+    if: github.repository == 'cloud-beyond-space/Ticket' && github.ref == 'refs/heads/main'
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    permissions:
+      id-token: write # OIDC 토큰 발급. 장기 액세스 키를 쓰지 않는다
+      contents: read
+
+    # 한쪽만 바뀌어도 둘 다 빌드한다. backend와 frontend가 항상 같은 태그를 갖게 하기 위해서다
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [backend, frontend]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # 태그: 커밋 SHA 7자리
+      - name: Set Build Values
+        id: meta
+        run: |
+          echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      # 로그인을 빌드보다 먼저 한다. 한쪽이라도 안 되면 아무것도 올리지 않고 멈춘다
+      - name: AWS Login (OIDC)
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true # 공개 저장소라 로그도 공개된다
+
+      - name: ECR Login
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+
+      - name: Azure Login (OIDC)
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: ACR Login
+        run: az acr login --name "$ACR_NAME"
+
+      # Dockerfile이 BuildKit 문법(RUN --mount=type=cache)을 쓴다
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # 한 번 빌드한 결과를 두 레지스트리에 올린다. 그래서 EKS와 AKS가 같은 이미지를 쓴다
+      - name: Build and Push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.app }}
+          platforms: linux/amd64
+          push: true
+          provenance: false # 빌드 증명 없이 이미지 하나만 올린다
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_PREFIX }}-${{ matrix.app }}:${{ steps.meta.outputs.tag }}
+            ${{ env.ACR_LOGIN_SERVER }}/ticketing-${{ matrix.app }}:${{ steps.meta.outputs.tag }}
+          # BUILD_TIME은 frontend만 쓴다. backend에서는 "쓰지 않는 인자" 경고만 나온다
+          build-args: |
+            APP_VERSION=${{ steps.meta.outputs.tag }}
+            APP_COMMIT=${{ steps.meta.outputs.tag }}
+            BUILD_TIME=${{ steps.meta.outputs.build_time }}
+          cache-from: type=gha,scope=${{ matrix.app }}
+          cache-to: type=gha,scope=${{ matrix.app }},mode=max
+
+      # 두 레지스트리에서 태그를 다시 읽어 같은 이미지인지 확인한다
+      - name: Verify Both Registries
+        env:
+          ECR_IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_PREFIX }}-${{ matrix.app }}:${{ steps.meta.outputs.tag }}
+          ACR_IMAGE: ${{ env.ACR_LOGIN_SERVER }}/ticketing-${{ matrix.app }}:${{ steps.meta.outputs.tag }}
+          APP: ${{ matrix.app }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          ecr=$(docker buildx imagetools inspect "$ECR_IMAGE" --format '{{.Manifest.Digest}}')
+          acr=$(docker buildx imagetools inspect "$ACR_IMAGE" --format '{{.Manifest.Digest}}')
+
+          if [ -z "$ecr" ] || [ "$ecr" != "$acr" ]; then
+            echo "::error::ECR(${ecr})과 ACR(${acr})의 이미지가 다르다"
+            exit 1
+          fi
+
+          echo "- \`${APP}:${TAG}\` ECR · ACR push 완료 (\`${ecr}\`)" >> "$GITHUB_STEP_SUMMARY"
