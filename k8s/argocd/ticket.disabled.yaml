@@ -1,0 +1,20 @@
+# 활성(전환 뒤) 상태. 이름이 .disabled.yaml 인 동안은 root가 읽지 않는다
+# 복제를 끊고 DB 쓰기를 연 다음 켠다. ticket-standby.yaml 과 동시에 켜지 않는다
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ticketing
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/cloud-beyond-space/Ticket.git
+    targetRevision: main
+    path: k8s/overlays/aks
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: ticketing
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

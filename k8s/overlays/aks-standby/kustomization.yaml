@@ -1,0 +1,29 @@
+# AKS 대기(평소)용. ../aks 와 같고 다음만 다르다: backend 0, migrate Job 없음
+# 평소 Azure MySQL은 RDS의 읽기 전용 복제본이라 앱이 쓰면 안 된다. 이미지 태그는 ../aks 에서 정한다
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../aks
+
+patches:
+- target:
+    kind: Deployment
+    name: backend
+  patch: |-
+    - op: replace
+      path: /spec/replicas
+      value: 0
+- patch: |-
+    $patch: delete
+    apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: migrate
+      namespace: ticketing
+- patch: |-
+    $patch: delete
+    apiVersion: policy/v1
+    kind: PodDisruptionBudget
+    metadata:
+      name: backend
+      namespace: ticketing
