@@ -1,0 +1,161 @@
+# AKS 활성(전환 뒤)용. Azure가 주 사이트일 때 쓴다: backend 2, migrate Job 있음
+# 평소에는 ../aks-standby 를 쓴다. 복제가 걸린 채로 이 overlay를 적용하면 복제가 깨진다(복제 해제 → 이 overlay 순서)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../../base
+- ingress.yaml
+- secretproviderclass.yaml
+
+# 태그는 여기 한 곳에서 정한다. aks-standby 도 이 값을 쓴다.
+# CI가 newName 바로 다음 줄의 newTag를 바꾸므로 두 줄의 순서와 따옴표를 유지한다
+images:
+- name: harpda/ticketing-backend
+  newName: overtheuniverseticketservice.azurecr.io/ticketing-backend
+  newTag: "2a1267b"
+- name: harpda/ticketing-frontend
+  newName: overtheuniverseticketservice.azurecr.io/ticketing-frontend
+  newTag: "2a1267b"
+
+patches:
+# DB는 Azure Database for MySQL, Redis는 Azure Managed Redis. 이름의 uhyw는 인프라를 새로 만들면 바뀐다
+- patch: |-
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: ticketing-config
+      namespace: ticketing
+    data:
+      DB_HOST: otuticket-dev-uhyw-mysql.mysql.database.azure.com
+      DB_SSL_MODE: REQUIRED
+      REDIS_HOST: otuticket-dev-uhyw-redis.koreacentral.redis.azure.net
+      REDIS_PORT: "10000"
+      REDIS_SSL: "true"
+      SITE_NAME: azure-koreacentral
+
+# backend ServiceAccount를 관리 ID와 연결한다(워크로드 ID). Key Vault를 이 신분으로 읽는다
+- patch: |-
+    apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: backend
+      namespace: ticketing
+      annotations:
+        azure.workload.identity/client-id: 2eaab270-ebab-4a23-ab9c-a57e1be0cf3a
+
+# ticketing-secret 은 이 CSI 볼륨을 붙인 Pod가 있는 동안만 존재한다. 그래서 migrate Job에도 붙인다
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: backend
+      namespace: ticketing
+      annotations:
+        argocd.argoproj.io/sync-wave: "2"   # migrate Job(1)이 끝난 뒤
+    spec:
+      template:
+        metadata:
+          labels:
+            azure.workload.identity/use: "true"
+        spec:
+          nodeSelector:
+            workload: user
+          containers:
+          - name: backend
+            volumeMounts:
+            - name: secrets-store
+              mountPath: /mnt/secrets
+              readOnly: true
+          volumes:
+          - name: secrets-store
+            csi:
+              driver: secrets-store.csi.k8s.io
+              readOnly: true
+              volumeAttributes:
+                secretProviderClass: ticketing-secrets
+- patch: |-
+    apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: migrate
+      namespace: ticketing
+      annotations:
+        argocd.argoproj.io/sync-wave: "1"
+        # Job은 수정할 수 없다. 동기화할 때마다 지우고 새로 만든다(이미 적용한 마이그레이션은 건너뛴다)
+        argocd.argoproj.io/sync-options: Force=true,Replace=true
+    spec:
+      template:
+        metadata:
+          labels:
+            azure.workload.identity/use: "true"
+        spec:
+          nodeSelector:
+            workload: user
+          containers:
+          - name: migrate
+            volumeMounts:
+            - name: secrets-store
+              mountPath: /mnt/secrets
+              readOnly: true
+          volumes:
+          - name: secrets-store
+            csi:
+              driver: secrets-store.csi.k8s.io
+              readOnly: true
+              volumeAttributes:
+                secretProviderClass: ticketing-secrets
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: frontend
+      namespace: ticketing
+    spec:
+      template:
+        spec:
+          nodeSelector:
+            workload: user
+
+# 클러스터 안의 MySQL과 Redis는 만들지 않는다
+- patch: |-
+    $patch: delete
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: mysql
+      namespace: ticketing
+- patch: |-
+    $patch: delete
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: mysql
+      namespace: ticketing
+- patch: |-
+    $patch: delete
+    apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: mysql-data
+      namespace: ticketing
+- patch: |-
+    $patch: delete
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: mysql-init
+      namespace: ticketing
+- patch: |-
+    $patch: delete
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: redis
+      namespace: ticketing
+- patch: |-
+    $patch: delete
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: redis
+      namespace: ticketing

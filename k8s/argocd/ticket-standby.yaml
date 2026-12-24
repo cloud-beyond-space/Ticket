@@ -1,0 +1,32 @@
+# AKS의 Argo CD(root)가 읽는다. 대기(평소) 상태. 활성은 ticket.disabled.yaml
+# 전환할 때 두 파일의 이름을 한 커밋에서 바꾼다(ticket-infra 의 azure/docs/runbook-failover-failback.md)
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ticketing          # 활성 파일과 같은 이름이어야 한다. 전환 함수도 이 이름을 찾는다
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/cloud-beyond-space/Ticket.git
+    targetRevision: main
+    path: k8s/overlays/aks-standby
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: ticketing
+  # failover.sh 가 kubectl scale 로 늘린 backend를 0으로 되돌리지 않는다.
+  # 주의: 활성에서 이 파일로 돌아올 때도 backend가 0으로 줄지 않는다. 복제를 다시 걸기 전에 직접 내린다
+  #   kubectl -n ticketing scale deploy backend --replicas=0
+  ignoreDifferences:
+  - group: apps
+    kind: Deployment
+    name: backend
+    namespace: ticketing
+    jsonPointers:
+    - /spec/replicas
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+    - RespectIgnoreDifferences=true
