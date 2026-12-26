@@ -14,7 +14,7 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: ticketing
-  # failover.sh 가 kubectl scale 로 늘린 backend를 0으로 되돌리지 않는다.
+  # failover.sh 가 kubectl scale 로 늘린 backend를 대기 개수(1)로 되돌리지 않는다.
   # 주의: 활성에서 이 파일로 돌아올 때도 backend가 0으로 줄지 않는다. 복제를 다시 걸기 전에 직접 내린다
   #   kubectl -n ticketing scale deploy backend --replicas=0
   ignoreDifferences:
