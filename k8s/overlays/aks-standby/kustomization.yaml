@@ -1,5 +1,10 @@
-# AKS 대기(평소)용. ../aks 와 같고 다음만 다르다: backend 0, migrate Job 없음
+# AKS 대기(평소)용. ../aks 와 같고 다음만 다르다: backend 1, migrate Job 없음
 # 평소 Azure MySQL은 RDS의 읽기 전용 복제본이라 앱이 쓰면 안 된다. 이미지 태그는 ../aks 에서 정한다
+# backend 를 0 이 아니라 1 로 두는 이유 (웜 스탠바이: 줄인 규모로 계속 돌려 둔다)
+#   - 쓰기는 DB가 막는다. Azure MySQL 이 read_only ON 이라 앱이 떠 있어도 쓰지 못한다 (/api/health/writable 은 503)
+#   - 교차 감시(EKS → AKS backend 내부 LB)가 평소에도 통과한다. 0 이면 평소에 항상 실패한다
+#   - 전환 때 backend 가 이미 떠 있어 기동을 기다리는 시간이 준다. 전환 때는 failover.sh 가 개수를 늘린다
+#   - migrate Job 은 그대로 뺀다 (스키마 변경은 복제로 넘어온다)
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -12,7 +17,7 @@ patches:
   patch: |-
     - op: replace
       path: /spec/replicas
-      value: 0
+      value: 1
 - patch: |-
     $patch: delete
     apiVersion: batch/v1
