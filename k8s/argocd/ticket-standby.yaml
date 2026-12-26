@@ -24,6 +24,14 @@ spec:
     namespace: ticketing
     jsonPointers:
     - /spec/replicas
+  # failback.sh 2단계(점검 시작)가 frontend 도 0으로 줄인다. 이 예외가 없으면 selfHeal 이 몇 초 만에 2로 되돌려
+  # Azure 입구에서 점검 화면 대신 앱 화면이 나간다(2026-12-26 훈련). 평소 개수는 failback.sh 9단계가 되돌린다
+  - group: apps
+    kind: Deployment
+    name: frontend
+    namespace: ticketing
+    jsonPointers:
+    - /spec/replicas
   syncPolicy:
     automated:
       prune: true
