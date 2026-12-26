@@ -7,6 +7,12 @@ on:
       - "backend/**"
       - "frontend/**"
       - ".github/workflows/apps.build.yml"
+  # PR에서는 test 잡만 돈다(build · update-tag 는 main 에서만)
+  pull_request:
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - ".github/workflows/apps.build.yml"
   workflow_dispatch:
 
 # 잡마다 필요한 권한만 준다
@@ -14,7 +20,7 @@ permissions: {}
 
 # 먼저 시작한 빌드를 취소하지 않는다. 한쪽 레지스트리에만 올라간 채 끊기는 일을 줄인다
 concurrency:
-  group: apps-build
+  group: apps-build-${{ github.ref }} # PR의 test 가 main 의 빌드 뒤에 줄 서지 않게 ref 별로 나눈다
   cancel-in-progress: false
 
 defaults:
@@ -30,7 +36,35 @@ env:
   ACR_LOGIN_SERVER: overtheuniverseticketservice.azurecr.io
 
 jobs:
+  # 빌드 전에 테스트한다. 실패하면 이미지를 올리지 않는다
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # 러너에 들어 있는 JDK 21 을 쓴다(Dockerfile 의 빌드 JDK 와 같은 버전). DB 없이 도는 테스트다
+      - name: Backend Test
+        working-directory: backend
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          ./mvnw -B -q test
+
+      # Dockerfile 과 같은 Node 이미지에서 타입 검사를 한다
+      - name: Frontend Typecheck
+        run: |
+          docker run --rm -v "$PWD/frontend:/app" -w /app node:24-alpine \
+            sh -c "npm ci --no-audit --no-fund && npm run typecheck"
+
   build:
+    needs: test
     # 두 클라우드 모두 이 저장소의 main만 로그인을 허용한다. 다른 브랜치의 수동 실행은 미리 막는다
     if: github.repository == 'cloud-beyond-space/Ticket' && github.ref == 'refs/heads/main'
 
@@ -123,3 +157,53 @@ jobs:
           fi
 
           echo "- \`${APP}:${TAG}\` ECR · ACR push 완료 (\`${ecr}\`)" >> "$GITHUB_STEP_SUMMARY"
+
+  # 새 이미지 태그를 배포 설정에 반영하는 PR을 만든다. 병합하면 Argo CD 가 그 태그로 배포한다
+  #   AKS: k8s/overlays/aks (aks-standby 도 이 값을 쓴다)   EKS: k8s/overlays/eks
+  # main 은 보호돼 있어 직접 push 하지 않는다. 사람이 PR을 보고 병합한다(배포 승인 지점)
+  # 저장소 설정이 필요하다: Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests"
+  update-tag:
+    needs: build
+    if: github.repository == 'cloud-beyond-space/Ticket' && github.ref == 'refs/heads/main'
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    permissions:
+      contents: write # 태그 변경 브랜치 push
+      pull-requests: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Open Tag PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_SHA::7}"
+          branch="ci/image-tag-${tag}"
+
+          # newName 바로 다음 줄의 newTag 만 바꾼다
+          for f in k8s/overlays/aks/kustomization.yaml k8s/overlays/eks/kustomization.yaml; do
+            sed -i -E '/newName: .*ticketing-(backend|frontend)$/{n;s/newTag: ".*"/newTag: "'"${tag}"'"/}' "$f"
+          done
+
+          if git diff --quiet; then
+            echo "태그가 이미 ${tag} 다. PR을 만들지 않는다" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [ "$(git diff --numstat | awk '{a+=$1; d+=$2} END{print a" "d}')" = "4 4" ] || { echo "::error::바뀐 줄 수가 예상(4줄)과 다르다"; git diff; exit 1; }
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git commit -qam "배포 이미지 태그 ${tag}"
+          git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$branch"
+
+          gh pr create --base main --head "$branch" \
+            --title "배포 이미지 태그 ${tag}" \
+            --body "CI가 ${tag} 이미지를 ECR · ACR 에 올렸다. 병합하면 Argo CD 가 이 태그로 배포한다(AKS 대기, EKS 는 Application 이 켜져 있을 때)."
+          echo "- 태그 PR 생성: \`${branch}\`" >> "$GITHUB_STEP_SUMMARY"
