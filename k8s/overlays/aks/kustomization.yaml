@@ -12,10 +12,10 @@ resources:
 images:
 - name: harpda/ticketing-backend
   newName: overtheuniverseticketservice.azurecr.io/ticketing-backend
-  newTag: "2a1267b"
+  newTag: "883b7ff"
 - name: harpda/ticketing-frontend
   newName: overtheuniverseticketservice.azurecr.io/ticketing-frontend
-  newTag: "2a1267b"
+  newTag: "883b7ff"
 
 patches:
 # DB는 Azure Database for MySQL, Redis는 Azure Managed Redis. 이름의 uhyw는 인프라를 새로 만들면 바뀐다
