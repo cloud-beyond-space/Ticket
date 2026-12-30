@@ -41,7 +41,7 @@ patches:
       name: backend
       namespace: ticketing
       annotations:
-        azure.workload.identity/client-id: 2eaab270-ebab-4a23-ab9c-a57e1be0cf3a
+        azure.workload.identity/client-id: 476b468f-32f1-4328-8bd7-f0332dd513a0
 
 # ticketing-secret 은 이 CSI 볼륨을 붙인 Pod가 있는 동안만 존재한다. 그래서 migrate Job에도 붙인다
 - patch: |-
