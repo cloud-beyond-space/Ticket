@@ -245,3 +245,10 @@ public/licenses/         Pretendard OFL 1.1 라이선스 전문
 - 용어는 `docs/next/I18N-GLOSSARY.md`의 표를 따릅니다.
 - 백엔드 오류 문구는 한국어 고정입니다. 한국어 화면은 서버 문구를 그대로 쓰고, 다른 언어는 오류 코드로 사전(`err.code`)의 문구를 골라 보여 줍니다(`src/api.ts`의 `localizedMessage`).
 - 언어 추가(예: 번체): 사전 파일을 하나 만들고 `src/i18n/index.ts`의 `LANGS`·`DICT`와 사전의 `lang` 항목에 한 줄씩 더합니다.
+
+## 컨테이너 이미지와 배포
+
+- `frontend/` 또는 `backend/` 아래 파일이 main에 병합되면 `.github/workflows/apps.build.yml`(apps build)이 두 이미지를 다시 만들어 AWS ECR과 Azure ACR에 올립니다. 한쪽만 바뀌어도 둘 다 빌드해서 같은 태그를 갖게 합니다.
+- 태그는 그 커밋의 SHA 앞 7자리입니다.
+- AKS: `k8s/overlays/aks/kustomization.yaml`의 `newTag` 두 곳을 새 태그로 바꿔 main에 병합하면 Argo CD가 반영합니다. 빌드가 `newTag`를 바꿔 주지는 않습니다.
+- EKS: ticket-infra 저장소의 `aws/deploy` 워크플로가 ECR 양쪽 저장소에 모두 있는 가장 최근 태그를 골라 배포합니다.
